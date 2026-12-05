@@ -1,7 +1,3 @@
-// Copyright (c) FIRST and other WPILib contributors.
-// Open Source Software; you can modify and/or share it under the terms of
-// the WPILib BSD license file in the root directory of this project.
-
 package frc.robot.util.feedforwards;
 
 import static edu.wpi.first.units.Units.Radians;
@@ -32,7 +28,7 @@ public class TunableArmFeedforward
   /** The velocity gain, in V/(rad/s). */
   private double kv;
 
-  /** The acceleration gain, in V/(rad/s²). */
+  /** The acceleration gain, in V/(rad/sÂ²). */
   private double ka;
 
   /** The period, in seconds. */
@@ -44,7 +40,7 @@ public class TunableArmFeedforward
    * @param ks The static gain in volts.
    * @param kg The gravity gain in volts.
    * @param kv The velocity gain in V/(rad/s).
-   * @param ka The acceleration gain in V/(rad/s²).
+   * @param ka The acceleration gain in V/(rad/sÂ²).
    * @param dtSeconds The period in seconds.
    * @throws IllegalArgumentException for kv &lt; zero.
    * @throws IllegalArgumentException for ka &lt; zero.
@@ -74,7 +70,7 @@ public class TunableArmFeedforward
    * @param ks The static gain in volts.
    * @param kg The gravity gain in volts.
    * @param kv The velocity gain in V/(rad/s).
-   * @param ka The acceleration gain in V/(rad/s²).
+   * @param ka The acceleration gain in V/(rad/sÂ²).
    * @throws IllegalArgumentException for kv &lt; zero.
    * @throws IllegalArgumentException for ka &lt; zero.
    */
@@ -125,7 +121,7 @@ public class TunableArmFeedforward
   }
 
   /**
-   * Returns the acceleration gain in V/(rad/s²).
+   * Returns the acceleration gain in V/(rad/sÂ²).
    *
    * @return The acceleration gain.
    */
@@ -245,7 +241,7 @@ public class TunableArmFeedforward
    * @param angle The angle of the arm, in radians. This angle should be measured from the
    *     horizontal (i.e. if the provided angle is 0, the arm should be parallel with the floor). If
    *     your encoder does not follow this convention, an offset should be added.
-   * @param acceleration The acceleration of the arm, in (rad/s²).
+   * @param acceleration The acceleration of the arm, in (rad/sÂ²).
    * @return The maximum possible velocity in (rad/s) at the given acceleration and angle.
    */
   public double maxAchievableVelocity(double maxVoltage, double angle, double acceleration) {
@@ -263,7 +259,7 @@ public class TunableArmFeedforward
    * @param angle The angle of the arm, in radians. This angle should be measured from the
    *     horizontal (i.e. if the provided angle is 0, the arm should be parallel with the floor). If
    *     your encoder does not follow this convention, an offset should be added.
-   * @param acceleration The acceleration of the arm, in (rad/s²).
+   * @param acceleration The acceleration of the arm, in (rad/sÂ²).
    * @return The minimum possible velocity in (rad/s) at the given acceleration and angle.
    */
   public double minAchievableVelocity(double maxVoltage, double angle, double acceleration) {
@@ -282,7 +278,7 @@ public class TunableArmFeedforward
    *     horizontal (i.e. if the provided angle is 0, the arm should be parallel with the floor). If
    *     your encoder does not follow this convention, an offset should be added.
    * @param velocity The velocity of the elevator, in (rad/s)
-   * @return The maximum possible acceleration in (rad/s²) at the given velocity.
+   * @return The maximum possible acceleration in (rad/sÂ²) at the given velocity.
    */
   public double maxAchievableAcceleration(double maxVoltage, double angle, double velocity) {
     return (maxVoltage - ks * Math.signum(velocity) - Math.cos(angle) * kg - velocity * kv) / ka;
@@ -299,7 +295,7 @@ public class TunableArmFeedforward
    *     horizontal (i.e. if the provided angle is 0, the arm should be parallel with the floor). If
    *     your encoder does not follow this convention, an offset should be added.
    * @param velocity The velocity of the elevator, in (rad/s)
-   * @return The maximum possible acceleration in (rad/s²) at the given velocity.
+   * @return The maximum possible acceleration in (rad/sÂ²) at the given velocity.
    */
   public double minAchievableAcceleration(double maxVoltage, double angle, double velocity) {
     return maxAchievableAcceleration(-maxVoltage, angle, velocity);

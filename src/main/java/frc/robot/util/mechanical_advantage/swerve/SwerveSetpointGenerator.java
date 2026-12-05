@@ -1,9 +1,3 @@
-// Copyright (c) 2024 FRC 6328
-// http://github.com/Mechanical-Advantage
-//
-// Use of this source code is governed by an MIT-style
-// license that can be found in the LICENSE file at
-// the root directory of this project.
 package frc.robot.util.mechanical_advantage.swerve;
 
 import static frc.robot.util.mechanical_advantage.EqualsUtil.*;
@@ -379,7 +373,8 @@ public class SwerveSetpointGenerator {
 
     for (int i = 0; i < modules.length; i++) {
       if (Math.hypot(desired_vx[i], desired_vy[i]) > Math.hypot(prev_vx[i], prev_vy[i])) {
-        // One module is accelerating, enforce acceleration limits, if one module is accelerating,
+        // One module is accelerating, enforce acceleration limits, if one module is
+        // accelerating,
         // the rest must follow along
         max_vel_step = dt * limits.maxDriveAcceleration();
         break;
@@ -390,9 +385,10 @@ public class SwerveSetpointGenerator {
 
     for (int i = 0; i < modules.length; ++i) {
       // double max_vel_step;
-      // if (Math.hypot(desired_vx[i], desired_vy[i]) > Math.hypot(prev_vx[i], prev_vy[i])) {
-      //   // Module is accelerating, enforce acceleration limits
-      //   max_vel_step = dt * limits.maxDriveAcceleration();
+      // if (Math.hypot(desired_vx[i], desired_vy[i]) > Math.hypot(prev_vx[i],
+      // prev_vy[i])) {
+      // // Module is accelerating, enforce acceleration limits
+      // max_vel_step = dt * limits.maxDriveAcceleration();
       // } else {
 
       // }

@@ -1,22 +1,25 @@
 package frc.robot.subsystems.flywheel;
 
+import com.revrobotics.PersistMode;
 import com.revrobotics.REVLibError;
+import com.revrobotics.ResetMode;
 import com.revrobotics.spark.ClosedLoopSlot;
 import com.revrobotics.spark.SparkBase.ControlType;
-import com.revrobotics.spark.SparkBase.PersistMode;
-import com.revrobotics.spark.SparkBase.ResetMode;
 import com.revrobotics.spark.SparkLowLevel.MotorType;
 import com.revrobotics.spark.SparkMax;
 import com.revrobotics.spark.config.ClosedLoopConfig;
 import com.revrobotics.spark.config.EncoderConfig;
+import com.revrobotics.spark.config.MAXMotionConfig;
 import com.revrobotics.spark.config.SparkBaseConfig;
 import com.revrobotics.spark.config.SparkMaxConfig;
 import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
-import frc.robot.subsystems.flywheel.FlywheelConstants.FlywheelGains;
-import frc.robot.subsystems.flywheel.FlywheelConstants.FlywheelHardwareConfig;
+import frc.robot.constants.types.FlywheelConstants.FlywheelGains;
+import frc.robot.constants.types.FlywheelConstants.FlywheelHardwareConfig;
+import frc.robot.systemcheck.MotorHealthData;
 import frc.robot.util.feedforwards.TunableSimpleMotorFeedforward;
 
+/** SparkMax-backed implementation of {@link FlywheelIO}. */
 public class FlywheelIOSparkMax implements FlywheelIO {
   private final String name;
 
@@ -32,27 +35,46 @@ public class FlywheelIOSparkMax implements FlywheelIO {
   private final double[] motorCurrents;
 
   private final Alert[] motorAlerts;
+  private final double currentLimitAmps;
+  private final int[] deviceIds;
 
   private TunableSimpleMotorFeedforward feedforward;
 
   private double velocitySetpoint = 0.0;
 
+  /**
+   * Creates a SparkMax flywheel IO implementation.
+   *
+   * @param name subsystem/logging name
+   * @param config hardware mapping and mechanism constants
+   */
   public FlywheelIOSparkMax(String name, FlywheelHardwareConfig config) {
     this(name, config, true);
   }
 
+  /**
+   * Creates a SparkMax flywheel IO implementation with selectable motor type.
+   *
+   * @param name subsystem/logging name
+   * @param config hardware mapping and mechanism constants
+   * @param isBrushless true for NEO/brushless mode, false for brushed mode
+   */
   public FlywheelIOSparkMax(String name, FlywheelHardwareConfig config, boolean isBrushless) {
     this.name = name;
 
-    assert config.canIds().length > 0 && (config.canIds().length == config.reversed().length);
+    int numMotors = config.canIds().length;
+    currentLimitAmps = config.currentLimit();
+    deviceIds = config.canIds().clone();
 
-    motors = new SparkMax[config.canIds().length];
-    motorsConnected = new boolean[config.canIds().length];
-    motorPositions = new double[config.canIds().length];
-    motorVelocities = new double[config.canIds().length];
-    motorVoltages = new double[config.canIds().length];
-    motorCurrents = new double[config.canIds().length];
-    motorAlerts = new Alert[config.canIds().length];
+    assert numMotors > 0 && (numMotors == config.reversed().length);
+
+    motors = new SparkMax[numMotors];
+    motorsConnected = new boolean[numMotors];
+    motorPositions = new double[numMotors];
+    motorVelocities = new double[numMotors];
+    motorVoltages = new double[numMotors];
+    motorCurrents = new double[numMotors];
+    motorAlerts = new Alert[numMotors];
 
     motors[0] =
         new SparkMax(config.canIds()[0], isBrushless ? MotorType.kBrushless : MotorType.kBrushed);
@@ -67,14 +89,14 @@ public class FlywheelIOSparkMax implements FlywheelIO {
               .smartCurrentLimit(config.currentLimit());
 
     } else {
+      // NOTE: Brushed Motors does not support current limits! BE CAREFUL
       leaderConfig =
           new SparkMaxConfig()
               .apply(
                   new EncoderConfig()
                       .positionConversionFactor(1.0 / config.gearRatio())
                       .velocityConversionFactor(1.0 / (60.0 * config.gearRatio()))
-                      .inverted(config.reversed()[0]))
-              .smartCurrentLimit(config.currentLimit());
+                      .inverted(config.reversed()[0]));
     }
 
     motors[0].configure(
@@ -107,8 +129,41 @@ public class FlywheelIOSparkMax implements FlywheelIO {
   }
 
   @Override
+  public void updateHealth(MotorHealthData health) {
+    double[] temperatures = new double[motors.length];
+    String[] faults = new String[motors.length];
+    for (int i = 0; i < motors.length; i++) {
+      temperatures[i] = motors[i].getMotorTemperature();
+      StringBuilder description = new StringBuilder();
+      if (motors[i].hasActiveFault()) {
+        description.append("Faults: ").append(motors[i].getFaults());
+      }
+      if (motors[i].hasActiveWarning()) {
+        if (!description.isEmpty()) {
+          description.append("; ");
+        }
+        description.append("Warnings: ").append(motors[i].getWarnings());
+      }
+      faults[i] = description.toString();
+    }
+    health.temperaturesCelsius = temperatures;
+    health.activeFaults = faults;
+  }
+
+  @Override
+  public double getCurrentLimitAmps() {
+    return currentLimitAmps;
+  }
+
+  @Override
+  public int[] getDeviceIds() {
+    return deviceIds.clone();
+  }
+
+  @Override
   public void updateInputs(FlywheelIOInputs inputs) {
     inputs.velocity = motors[0].getEncoder().getVelocity();
+    inputs.position = motors[0].getEncoder().getPosition();
 
     inputs.desiredVelocity = velocitySetpoint;
 
@@ -139,22 +194,26 @@ public class FlywheelIOSparkMax implements FlywheelIO {
 
     motors[0]
         .getClosedLoopController()
-        .setReference(
+        .setSetpoint(
             velocitySetpoint,
-            ControlType.kVelocity,
+            ControlType.kMAXMotionVelocityControl,
             ClosedLoopSlot.kSlot0,
             feedforward.calculateWithVelocities(motors[0].getEncoder().getVelocity(), velocity));
   }
 
   @Override
   public void setVoltage(double voltage) {
+    velocitySetpoint = 0.0;
     motors[0].setVoltage(voltage);
   }
 
   @Override
   public void setGains(FlywheelGains gains) {
     motors[0].configure(
-        leaderConfig.apply(new ClosedLoopConfig().pid(gains.kP(), gains.kI(), gains.kD())),
+        leaderConfig.apply(
+            new ClosedLoopConfig()
+                .pid(gains.kP(), gains.kI(), gains.kD())
+                .apply(new MAXMotionConfig().maxAcceleration(gains.kMaxAccel()))),
         ResetMode.kNoResetSafeParameters,
         PersistMode.kNoPersistParameters);
 
@@ -163,6 +222,7 @@ public class FlywheelIOSparkMax implements FlywheelIO {
     System.out.println(name + " gains set to " + gains);
   }
 
+  /** Returns this flywheel's loggable subsystem name. */
   @Override
   public String getName() {
     return name;

@@ -1,27 +1,23 @@
 package frc.robot.subsystems.vision;
 
+import static frc.robot.constants.vision.VisionConstants.*;
+
+import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.geometry.Translation3d;
 import edu.wpi.first.math.util.Units;
-import edu.wpi.first.networktables.DoublePublisher;
-import edu.wpi.first.networktables.DoubleSubscriber;
-import edu.wpi.first.networktables.FloatArraySubscriber;
-import edu.wpi.first.networktables.IntegerPublisher;
-import edu.wpi.first.networktables.IntegerSubscriber;
-import edu.wpi.first.networktables.NetworkTable;
-import edu.wpi.first.networktables.NetworkTableInstance;
-import edu.wpi.first.networktables.PubSubOption;
-import edu.wpi.first.networktables.TimestampedDouble;
-import edu.wpi.first.networktables.TimestampedFloatArray;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
-import edu.wpi.first.wpilibj.RobotController;
+import edu.wpi.first.wpilibj.Timer;
+import gg.questnav.questnav.PoseFrame;
+import gg.questnav.questnav.QuestNav;
+import java.util.Arrays;
+import java.util.function.Supplier;
 import org.littletonrobotics.junction.Logger;
 
-/** IO implementation for real Limelight hardware. */
 public class VisionIOQuestNav implements VisionIO {
   public record QuestNavData(
       Pose3d pose,
@@ -30,72 +26,87 @@ public class VisionIOQuestNav implements VisionIO {
       float[] translation,
       float[] rotation) {}
 
-  // Configure Network Tables topics (questnav/...) to communicate with the Quest HMD
-  private NetworkTableInstance nt4Instance = NetworkTableInstance.getDefault();
-  private NetworkTable nt4Table = nt4Instance.getTable("questnav");
-  private IntegerSubscriber questMiso = nt4Table.getIntegerTopic("miso").subscribe(0);
-  private IntegerPublisher questMosi =
-      nt4Table
-          .getIntegerTopic("mosi")
-          .publish(PubSubOption.keepDuplicates(true), PubSubOption.sendAll(true));
-
-  // Subscribe to the Network Tables questnav data topics
-  private DoubleSubscriber questTimestamp = nt4Table.getDoubleTopic("timestamp").subscribe(0.0f);
-  private FloatArraySubscriber questPosition =
-      nt4Table.getFloatArrayTopic("position").subscribe(new float[] {0.0f, 0.0f, 0.0f});
-  private FloatArraySubscriber questAngles =
-      nt4Table.getFloatArrayTopic("eulerAngles").subscribe(new float[] {0.0f, 0.0f, 0.0f});
-  private DoubleSubscriber questBatteryPercent =
-      nt4Table.getDoubleTopic("device/batteryPercent").subscribe(0.0f);
-
-  /** Subscriber for heartbeat requests */
-  private final DoubleSubscriber heartbeatRequestSub =
-      nt4Table.getDoubleTopic("heartbeat/quest_to_robot").subscribe(0.0);
-  /** Publisher for heartbeat responses */
-  private final DoublePublisher heartbeatResponsePub =
-      nt4Table.getDoubleTopic("heartbeat/robot_to_quest").publish();
-  /** Last processed heartbeat request ID */
-  private double lastProcessedHeartbeatId = 0;
+  private QuestNav questNav;
 
   private final Transform3d robotToCamera;
 
   private final VisionIO absoluteVisionIO;
   private final VisionIOInputsAutoLogged absoluteInputs = new VisionIOInputsAutoLogged();
+  private final Supplier<Pose2d> referencePoseSupplier;
 
   private Translation3d[] questNavRawToFieldCoordinateSystemQueue = new Translation3d[15];
   private Translation3d questNavRawToFieldCoordinateSystem = new Translation3d();
 
+  protected Rotation3d gyroResetAngle = new Rotation3d();
+  protected Pose3d lastPose3d = new Pose3d();
+  private boolean fieldAligned = false;
+  private double lastAbsoluteObservationTimestamp = -1.0;
+
   int count = 0;
   int idx = 0;
 
-  protected Rotation3d gyroResetAngle = new Rotation3d();
-  protected Pose3d lastPose3d = new Pose3d();
-
   public VisionIOQuestNav(Transform3d robotToCamera, VisionIO absoluteVisionIO) {
+    this(robotToCamera, absoluteVisionIO, Pose2d::new);
+  }
+
+  public VisionIOQuestNav(
+      Transform3d robotToCamera,
+      VisionIO absoluteVisionIO,
+      Supplier<Pose2d> referencePoseSupplier) {
     // Initialize the camera to robot transform
+    questNav = new QuestNav();
     this.robotToCamera = robotToCamera;
     this.absoluteVisionIO = absoluteVisionIO;
+    this.referencePoseSupplier = referencePoseSupplier;
+
+    // gyroResetAngle = Constants.isAllianceRed() ? Rotation3d.kZero : new
+    // Rotation3d(0, 0,
+    // Math.PI);
   }
 
   @Override
   public void updateInputs(VisionIOInputs inputs) {
-    QuestNavData[] questNavData = getQuestNavData();
+    questNav.commandPeriodic();
 
-    // Update the absolute vision IO
     absoluteVisionIO.updateInputs(absoluteInputs);
     Logger.processInputs("QuestNav/absolute", absoluteInputs);
+    PoseObservation[] filteredAbsoluteObservations = filterAbsoluteObservations(absoluteInputs);
+    Arrays.stream(filteredAbsoluteObservations)
+        .mapToDouble(PoseObservation::timestamp)
+        .max()
+        .ifPresent(timestamp -> lastAbsoluteObservationTimestamp = timestamp);
+    QuestNavData[] questNavData = getQuestNavData();
 
-    inputs.connected = connected();
+    boolean questConnected = connected();
+    inputs.connected = questConnected || absoluteInputs.connected;
+    inputs.inertialConnected = questConnected;
+    inputs.absoluteConnected = absoluteInputs.connected;
     inputs.latestTargetObservation = new TargetObservation(new Rotation2d(), new Rotation2d(), 0);
+    inputs.tagIds = absoluteInputs.tagIds.clone();
+    inputs.lastAbsoluteObservationTimestamp = lastAbsoluteObservationTimestamp;
+
+    if (!questConnected) {
+      inputs.poseObservations = filteredAbsoluteObservations;
+      inputs.poseInitialized = lastAbsoluteObservationTimestamp >= 0.0;
+      Logger.recordOutput("QuestNav/BypassingToAbsolute", true);
+      logAlignmentState();
+      Logger.recordOutput("QuestNav/battery", getBatteryPercent());
+      return;
+    }
+
+    Logger.recordOutput("QuestNav/BypassingToAbsolute", false);
     inputs.poseObservations = new PoseObservation[questNavData.length];
 
-    if (absoluteInputs.poseObservations.length > 0 && questNavData.length > 0) {
+    if (filteredAbsoluteObservations.length > 0 && questNavData.length > 0) {
+      Pose3d absolutePose = filteredAbsoluteObservations[0].pose();
+      Pose3d questPose = questNavData[0].pose;
+
+      Rotation2d absoluteYaw = new Rotation2d(absolutePose.getRotation().getZ());
+      Rotation2d questYaw = new Rotation2d(questPose.getRotation().getZ());
+      gyroResetAngle = new Rotation3d(0.0, 0.0, absoluteYaw.minus(questYaw).getRadians());
+
       questNavRawToFieldCoordinateSystemQueue[idx] =
-          absoluteInputs
-              .poseObservations[0]
-              .pose()
-              .getTranslation()
-              .minus(questNavData[0].pose.getTranslation().rotateBy(gyroResetAngle));
+          absolutePose.getTranslation().minus(questPose.getTranslation().rotateBy(gyroResetAngle));
       count += 1;
       idx += 1;
       if (idx == questNavRawToFieldCoordinateSystemQueue.length) {
@@ -110,7 +121,20 @@ public class VisionIOQuestNav implements VisionIO {
           questNavRawToFieldCoordinateSystem.div(
               Math.min(count, questNavRawToFieldCoordinateSystemQueue.length));
       Logger.recordOutput("QuestNav/RawToField", questNavRawToFieldCoordinateSystem);
+      fieldAligned = true;
     }
+
+    if (!fieldAligned) {
+      inputs.poseObservations = filteredAbsoluteObservations;
+      inputs.poseInitialized = false;
+      Logger.recordOutput("QuestNav/SuppressedUntilAligned", true);
+      Logger.recordOutput("QuestNav/battery", getBatteryPercent());
+      logAlignmentState();
+      return;
+    }
+
+    Logger.recordOutput("QuestNav/SuppressedUntilAligned", false);
+    inputs.poseInitialized = true;
 
     for (int i = 0; i < questNavData.length; i++) {
       inputs.poseObservations[i] =
@@ -126,109 +150,108 @@ public class VisionIOQuestNav implements VisionIO {
               0.0,
               -1,
               0.0,
-              PoseObservationType.QUESTNAV);
+              PoseObservationType.QUESTNAV,
+              new int[0]);
 
       lastPose3d = inputs.poseObservations[i].pose();
     }
-    inputs.tagIds = new int[0];
 
     Logger.recordOutput("QuestNav/battery", getBatteryPercent());
+    logAlignmentState();
+  }
 
-    cleanUpQuestNavMessages();
-    processHeartbeat();
+  private PoseObservation[] filterAbsoluteObservations(VisionIOInputs absoluteInputs) {
+    return Arrays.stream(absoluteInputs.poseObservations)
+        .filter(
+            observation ->
+                VisionObservationFilter.isValid(observation, referencePoseSupplier.get()))
+        .toArray(PoseObservation[]::new);
+  }
+
+  private void logAlignmentState() {
+    Logger.recordOutput("QuestNav/FieldAligned", fieldAligned);
+    Logger.recordOutput(
+        "QuestNav/LastAbsoluteObservationTimestamp", lastAbsoluteObservationTimestamp);
+    Logger.recordOutput(
+        "QuestNav/AbsoluteObservationAgeSeconds",
+        lastAbsoluteObservationTimestamp < 0.0
+            ? Double.POSITIVE_INFINITY
+            : Math.max(0.0, Timer.getFPGATimestamp() - lastAbsoluteObservationTimestamp));
+  }
+
+  private boolean connected() {
+    return questNav.isConnected();
+  }
+
+  private double getBatteryPercent() {
+    return questNav.getBatteryPercent().orElse(0);
   }
 
   private QuestNavData[] getQuestNavData() {
-    TimestampedDouble[] timestamps = questTimestamp.readQueue();
-    TimestampedFloatArray[] positions = questPosition.readQueue();
-    TimestampedFloatArray[] angles = questAngles.readQueue();
-    // TimestampedDouble[] battery = questBatteryPercent.readQueue();
 
+    PoseFrame[] newFrame = questNav.getAllUnreadPoseFrames();
     double battery = getBatteryPercent();
-
-    int length = Math.min(timestamps.length, Math.min(positions.length, angles.length));
-
+    int length = newFrame.length;
     QuestNavData[] data = new QuestNavData[length];
 
     for (int i = 0; i < length; i++) {
+      Pose3d fieldToCamera = newFrame[i].questPose3d();
+      Pose3d fieldToRobot = fieldToCamera.transformBy(robotToCamera.inverse());
       data[i] =
           new QuestNavData(
-              getQuestNavPose(positions[i].value, angles[i].value).plus(robotToCamera.inverse()),
+              fieldToRobot,
               battery,
-              timestamps[i].timestamp,
-              positions[i].value,
-              angles[i].value);
+              newFrame[i].dataTimestamp(),
+              getQuestTranslation(fieldToRobot),
+              getQuestRotation(fieldToRobot.getRotation()));
     }
 
     return data;
   }
 
-  // Gets the battery percent of the Quest.
-  private double getBatteryPercent() {
-    return questBatteryPercent.get();
+  private float[] getQuestTranslation(Pose3d pose) {
+    float xPosition = (float) pose.getX();
+    float yPosition = (float) pose.getY();
+    float zPosition = (float) pose.getZ();
+
+    return new float[] {-yPosition, zPosition, xPosition};
   }
 
-  // Returns if the Quest is connected.
-  private boolean connected() {
-    return ((RobotController.getFPGATime() - questBatteryPercent.getLastChange()) / 1000) < 250;
-  }
+  private float[] getQuestRotation(Rotation3d angle) {
+    float yaw = (float) -Units.radiansToDegrees(angle.getZ());
+    float pitch = (float) Units.radiansToDegrees(angle.getY());
+    float roll = (float) -Units.radiansToDegrees(angle.getX());
 
-  // Clean up questnav subroutine messages after processing on the headset
-  private void cleanUpQuestNavMessages() {
-    if (questMiso.get() == 99) {
-      questMosi.set(0);
-    }
-  }
-
-  private Translation3d getQuestNavTranslation(float[] position) {
-    return new Translation3d(position[2], -position[0], position[1]);
-  }
-
-  // Gets the Rotation of the Quest.
-  public Rotation3d getQuestNavRotation(float[] angles) {
-    return new Rotation3d(
-        Units.degreesToRadians(-angles[2]),
-        Units.degreesToRadians(angles[0]),
-        Units.degreesToRadians(-angles[1]));
-  }
-
-  private Pose3d getQuestNavPose(float[] position, float[] angles) {
-    var oculousPositionCompensated = getQuestNavTranslation(position); // 6.5
-    return new Pose3d(oculousPositionCompensated, getQuestNavRotation(angles));
-  }
-
-  /** Process heartbeat requests from Quest and respond with the same ID */
-  public void processHeartbeat() {
-    double requestId = heartbeatRequestSub.get();
-    // Only respond to new requests to avoid flooding
-    if (requestId > 0 && requestId != lastProcessedHeartbeatId) {
-      heartbeatResponsePub.set(requestId);
-      lastProcessedHeartbeatId = requestId;
-    }
+    return new float[] {pitch, yaw, roll};
   }
 
   public void resetPose(Pose3d pose) {
-    questMosi.accept(3);
 
     questNavRawToFieldCoordinateSystem =
         pose.getTranslation()
             .minus(lastPose3d.getTranslation().minus(questNavRawToFieldCoordinateSystem));
 
+    questNav.setPose(pose.transformBy(robotToCamera));
+
     count = 0;
     idx = 0;
+    fieldAligned = true;
   }
 
   public void resetHeading(Rotation2d heading) {
-    questMosi.accept(3);
 
     gyroResetAngle =
         (lastPose3d.getRotation().minus(gyroResetAngle).minus(new Rotation3d(heading)))
             .unaryMinus();
+
+    questNav.setPose(new Pose3d(lastPose3d.getTranslation(), new Rotation3d(heading)));
   }
 
   public void resetHeading() {
     resetHeading(
-        DriverStation.getAlliance().get() == Alliance.Red ? Rotation2d.kPi : Rotation2d.kZero);
+        DriverStation.getAlliance().orElse(Alliance.Blue) == Alliance.Red
+            ? Rotation2d.kPi
+            : Rotation2d.kZero);
   }
 
   public void resetBlue() {
