@@ -7,6 +7,7 @@ import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.wpilibj.Timer;
+import java.util.Arrays;
 import java.util.function.Supplier;
 import org.littletonrobotics.junction.Logger;
 
@@ -14,11 +15,13 @@ import org.littletonrobotics.junction.Logger;
 public class VisionIOQuestNavSim implements VisionIO {
   private final Supplier<Pose2d> groundTruthPoseSupplier;
   private final VisionIO absoluteVisionIO;
-  private final VisionIOInputsLogged absoluteInputs = new VisionIOInputsLogged();
+  private final VisionIOInputsAutoLogged absoluteInputs = new VisionIOInputsAutoLogged();
 
   private Pose2d inertialPose = null;
   private Pose2d lastGroundTruthPose = null;
   private double lastTimestampSeconds = Timer.getFPGATimestamp();
+  private boolean fieldAligned = false;
+  private double lastAbsoluteObservationTimestamp = -1.0;
 
   public VisionIOQuestNavSim(Supplier<Pose2d> groundTruthPoseSupplier, VisionIO absoluteVisionIO) {
     this.groundTruthPoseSupplier = groundTruthPoseSupplier;
@@ -30,6 +33,10 @@ public class VisionIOQuestNavSim implements VisionIO {
     absoluteVisionIO.updateInputs(absoluteInputs);
     Logger.processInputs("QuestNav/absolute", absoluteInputs);
     PoseObservation[] filteredAbsoluteObservations = filterAbsoluteObservations(absoluteInputs);
+    Arrays.stream(filteredAbsoluteObservations)
+        .mapToDouble(PoseObservation::timestamp)
+        .max()
+        .ifPresent(timestamp -> lastAbsoluteObservationTimestamp = timestamp);
 
     double nowSeconds = Timer.getFPGATimestamp();
     double dtSeconds = Math.max(0.0, nowSeconds - lastTimestampSeconds);
@@ -90,30 +97,38 @@ public class VisionIOQuestNavSim implements VisionIO {
               .getRotation()
               .interpolate(absolutePose.getRotation(), questNavSimYawCorrectionAlpha);
       inertialPose = new Pose2d(correctedTranslation, correctedYaw);
+      fieldAligned = true;
     }
 
     inputs.connected = true;
+    inputs.inertialConnected = true;
+    inputs.absoluteConnected = absoluteInputs.connected;
     inputs.latestTargetObservation = new TargetObservation(Rotation2d.kZero, Rotation2d.kZero, 0);
+    inputs.poseInitialized = fieldAligned;
+    inputs.lastAbsoluteObservationTimestamp = lastAbsoluteObservationTimestamp;
     inputs.poseObservations =
-        new PoseObservation[] {
-          new PoseObservation(
-              nowSeconds,
-              new Pose3d(inertialPose),
-              0.0,
-              -1,
-              0.0,
-              PoseObservationType.QUESTNAV,
-              java.util.Set.of())
-        };
-    inputs.tagIds = new int[0];
+        fieldAligned
+            ? new PoseObservation[] {
+              new PoseObservation(
+                  nowSeconds,
+                  new Pose3d(inertialPose),
+                  0.0,
+                  -1,
+                  0.0,
+                  PoseObservationType.QUESTNAV,
+                  new int[0])
+            }
+            : filteredAbsoluteObservations;
+    inputs.tagIds = absoluteInputs.tagIds.clone();
 
     Logger.recordOutput("QuestNav/Sim/InertialPose", new Pose3d(inertialPose));
+    Logger.recordOutput("QuestNav/Sim/FieldAligned", fieldAligned);
   }
 
-  private PoseObservation[] filterAbsoluteObservations(VisionIOInputs in) {
-    var allowed = getOdometryTagWhitelistForCurrentAlliance();
-    return java.util.Arrays.stream(in.poseObservations)
-        .filter(p -> VisionObservationFilter.accepts(p, allowed, false))
+  private PoseObservation[] filterAbsoluteObservations(VisionIOInputs absoluteInputs) {
+    Pose2d referencePose = inertialPose != null ? inertialPose : groundTruthPoseSupplier.get();
+    return Arrays.stream(absoluteInputs.poseObservations)
+        .filter(observation -> VisionObservationFilter.isValid(observation, referencePose))
         .toArray(PoseObservation[]::new);
   }
 }

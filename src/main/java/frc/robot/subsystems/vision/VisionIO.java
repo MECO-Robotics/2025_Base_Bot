@@ -1,10 +1,3 @@
-// Copyright (c) 2021-2026 Littleton Robotics
-// http://github.com/Mechanical-Advantage
-//
-// Use of this source code is governed by a BSD
-// license that can be found in the LICENSE file
-// at the root directory of this project.
-
 package frc.robot.subsystems.vision;
 
 import edu.wpi.first.math.geometry.Pose2d;
@@ -14,13 +7,19 @@ import edu.wpi.first.math.geometry.Transform3d;
 import frc.robot.constants.Constants;
 import frc.robot.subsystems.vision.VisionIOLimelight.LimelightPoseMode;
 import java.util.function.Supplier;
+import org.littletonrobotics.junction.AutoLog;
 
 /** Hardware abstraction for vision cameras and pose-estimation pipelines. */
 public interface VisionIO {
   /** Logged inputs shared by all vision implementations. */
+  @AutoLog
   public static class VisionIOInputs {
     /** True when the camera/pipeline is connected and publishing data. */
     public boolean connected = false;
+    /** Absolute AprilTag camera connection, when this is a composite source. */
+    public boolean absoluteConnected = false;
+    /** Inertial pose-source connection, when this is a composite source. */
+    public boolean inertialConnected = false;
     /** Latest simple target observation (tx/ty) for servo use cases. */
     public TargetObservation latestTargetObservation =
         new TargetObservation(Rotation2d.kZero, Rotation2d.kZero, 0);
@@ -28,6 +27,10 @@ public interface VisionIO {
     public PoseObservation[] poseObservations = new PoseObservation[0];
     /** Tag IDs observed this cycle. */
     public int[] tagIds = new int[0];
+    /** True once this source has a field-aligned pose. */
+    public boolean poseInitialized = false;
+    /** Timestamp of the most recent accepted absolute observation. */
+    public double lastAbsoluteObservationTimestamp = -1.0;
   }
 
   /** Represents the angle to a simple target, not used for pose estimation. */
@@ -41,9 +44,14 @@ public interface VisionIO {
       int tagCount,
       double averageTagDistance,
       PoseObservationType type,
-      java.util.Set<Integer> tagIds) {
+      int[] tagIds) {
     public PoseObservation {
-      tagIds = java.util.Set.copyOf(tagIds);
+      tagIds = tagIds == null ? new int[0] : tagIds.clone();
+    }
+
+    @Override
+    public int[] tagIds() {
+      return tagIds.clone();
     }
   }
 

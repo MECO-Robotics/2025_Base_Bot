@@ -11,11 +11,7 @@ public class AbsoluteCancoder implements IAbsoluteEncoder {
   private final CANcoder encoder;
 
   public AbsoluteCancoder(int id, String canbus, CANcoderConfiguration config) {
-    this(id, new CANBus(canbus), config);
-  }
-
-  public AbsoluteCancoder(int id, CANBus canbus, CANcoderConfiguration config) {
-    this.encoder = new CANcoder(id, canbus);
+    this.encoder = new CANcoder(id, new CANBus(canbus));
 
     tryUntilOk(5, () -> this.encoder.getConfigurator().apply(config));
   }

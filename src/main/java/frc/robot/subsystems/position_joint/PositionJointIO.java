@@ -2,9 +2,9 @@ package frc.robot.subsystems.position_joint;
 
 import edu.wpi.first.math.system.plant.DCMotor;
 import frc.robot.constants.Constants;
-import frc.robot.constants.types.PositionJointConstants.JointSimulationConfig;
 import frc.robot.constants.types.PositionJointConstants.PositionJointGains;
 import frc.robot.constants.types.PositionJointConstants.PositionJointHardwareConfig;
+import frc.robot.systemcheck.MotorHealthData;
 import java.util.function.Supplier;
 import org.littletonrobotics.junction.AutoLog;
 
@@ -13,11 +13,31 @@ public interface PositionJointIO {
   /**
    * Logged inputs shared by all joint implementations.
    *
-   * <p>Output units are rotations and rotations/sec for angular joints, metres and metres/sec for
-   * linear joints. Motor telemetry uses rotor rotations and rotations/sec.
+   * <p>Linear rack units are metres and metres/second; rotational joints use their configured
+   * output units. Rotor position is always motor rotations.
    */
   @AutoLog
   public static class PositionJointIOInputs {
+    /** True when this IO reports vendor configuration/control results. */
+    public boolean controllerDiagnosticsSupported = false;
+
+    public boolean configurationHealthy = true;
+    public String[] configurationStatus = {};
+    public String controlStatus = "Not reported";
+    public boolean controlRequestHealthy = true;
+    public String encoderResetStatus = "Not requested";
+    public String profileStatus = "Not reported";
+    public String brakeStatus = "Not reported";
+    public String positionUnits = "Mechanism units";
+    public double positionConversionFactor = 1;
+    public double velocityConversionFactor = 1;
+    public double configuredMinPosition = Double.NaN;
+    public double configuredMaxPosition = Double.NaN;
+    public double configuredMaxVelocity = Double.NaN;
+    public double configuredMaxAcceleration = Double.NaN;
+    public boolean atReverseLimit = false;
+    public boolean atForwardLimit = false;
+
     /** Joint output position after gearing (mechanism position). */
     public double outputPosition = 0.0;
     /** Motor rotor position before gearing (motor shaft position). */
@@ -44,9 +64,6 @@ public interface PositionJointIO {
 
     /** Per-motor applied voltage telemetry. */
     public double[] motorVoltages = {0.0};
-
-    /** Per-controller measured supply voltage, separately from applied motor voltage. */
-    public double[] motorSupplyVoltages = {0.0};
     /** Per-motor current draw telemetry. */
     public double[] motorCurrents = {0.0};
   }
@@ -54,8 +71,43 @@ public interface PositionJointIO {
   /** Refreshes all sensor and diagnostic inputs. */
   public default void updateInputs(PositionJointIOInputs inputs) {}
 
-  /** Commands a joint position with the configured default profile constraints. */
-  public default void setPosition(double position) {}
+  /** Polls low-rate temperature and vendor fault telemetry. */
+  public default void updateHealth(MotorHealthData health) {
+    health.temperaturesCelsius = new double[0];
+    health.activeFaults = new String[0];
+  }
+
+  /** Returns the configured per-motor current limit. */
+  public default double getCurrentLimitAmps() {
+    return Double.POSITIVE_INFINITY;
+  }
+
+  /** Returns configured motor CAN IDs followed by an external encoder ID, if any. */
+  public default int[] getDeviceIds() {
+    return new int[0];
+  }
+
+  /** Builds the diagnostic ID list for a position-joint hardware configuration. */
+  public static int[] deviceIds(PositionJointHardwareConfig config) {
+    int encoderCount =
+        config.encoderType()
+                == frc.robot.constants.types.PositionJointConstants.EncoderType.INTERNAL
+            ? 0
+            : 1;
+    int[] ids = java.util.Arrays.copyOf(config.canIds(), config.canIds().length + encoderCount);
+    if (encoderCount > 0) {
+      ids[ids.length - 1] = config.encoderID();
+    }
+    return ids;
+  }
+
+  /** Returns whether this joint is configured with an external encoder. */
+  public default boolean isExternalEncoderExpected() {
+    return false;
+  }
+
+  /** Commands joint position/velocity setpoints for closed-loop control. */
+  public default void setPosition(double position, double velocity) {}
 
   /**
    * Commands a dynamic closed-loop position request with runtime profile constraints.
@@ -76,12 +128,8 @@ public interface PositionJointIO {
   /** Applies controller/feedforward gains. */
   public default void setGains(PositionJointGains gains) {}
 
-  /** Zeros the reported reference without changing physical position, velocity, or calibration. */
+  /** Resets mechanism position to the implementation-defined zero. */
   public default void resetPosition() {}
-
-  public default double getPositionOffset() {
-    return 0;
-  }
 
   /** Creates a replay position-joint IO supplier. */
   public static Supplier<PositionJointIO> replayFactory(String name) {
@@ -94,42 +142,40 @@ public interface PositionJointIO {
         };
   }
 
-  /** Selects an implementation without constructing unused hardware or physics. */
+  /**
+   * Creates a mode-appropriate position joint IO.
+   *
+   * <p>Returns the supplied real implementation on real hardware, simulated IO in sim, and replay
+   * IO during log replay.
+   */
   public static PositionJointIO fromMode(
-      String name, Supplier<PositionJointIO> real, Supplier<PositionJointIO> sim) {
-    return selectMode(Constants.currentMode, name, real, sim);
-  }
-
-  public static PositionJointIO selectMode(
-      Constants.Mode mode,
       String name,
-      Supplier<PositionJointIO> real,
-      Supplier<PositionJointIO> sim) {
-    return switch (mode) {
-      case REAL -> real.get();
-      case SIM -> sim.get();
-      case REPLAY -> replayFactory(name).get();
+      PositionJointHardwareConfig config,
+      Supplier<PositionJointIO> subsystemSupplier,
+      DCMotor simMotorModel) {
+    return switch (Constants.currentMode) {
+      case REAL -> subsystemSupplier.get();
+      case SIM -> replayFactory(name).get();
+      default -> replayFactory(name).get();
     };
   }
 
   /** Creates mode-appropriate position-joint IO using SparkMax for real hardware. */
-  public static PositionJointIO fromSparkMax(
-      String name, PositionJointHardwareConfig config, JointSimulationConfig simulation) {
+  public static PositionJointIO fromSparkMax(String name, PositionJointHardwareConfig config) {
     return switch (Constants.currentMode) {
       case REAL -> new PositionJointIOSparkMax(name, config);
       case SIM -> new PositionJointIOSimSparkMax(
-          name, config, simulation, DCMotor.getNEO(config.canIds().length));
+          name, config, DCMotor.getNEO(config.canIds().length));
       default -> replayFactory(name).get();
     };
   }
 
   /** Creates mode-appropriate position-joint IO using TalonFX for real hardware. */
-  public static PositionJointIO fromTalonFX(
-      String name, PositionJointHardwareConfig config, JointSimulationConfig simulation) {
+  public static PositionJointIO fromTalonFX(String name, PositionJointHardwareConfig config) {
     return switch (Constants.currentMode) {
       case REAL -> new PositionJointIOTalonFX(name, config);
       case SIM -> new PositionJointIOSimTalonFX(
-          name, config, simulation, DCMotor.getKrakenX60Foc(config.canIds().length));
+          name, config, DCMotor.getKrakenX60Foc(config.canIds().length));
       default -> replayFactory(name).get();
     };
   }

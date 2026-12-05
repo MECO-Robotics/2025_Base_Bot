@@ -2,43 +2,50 @@ package frc.robot.subsystems.vision;
 
 import static frc.robot.constants.vision.VisionConstants.*;
 
-import java.util.Set;
+import edu.wpi.first.math.geometry.Pose2d;
+import frc.robot.subsystems.vision.VisionIO.PoseObservation;
+import frc.robot.subsystems.vision.VisionIO.PoseObservationType;
 
-/** The same validation is used for drivetrain fusion and QuestNav anchoring. */
+/** Shared, source-aware validation for absolute AprilTag pose observations. */
 public final class VisionObservationFilter {
   private VisionObservationFilter() {}
 
-  public static boolean accepts(
-      VisionIO.PoseObservation p, Set<Integer> allowed, boolean allowInertial) {
-    if (p == null || p.pose() == null || p.type() == null) return false;
-    var pose = p.pose();
-    var q = pose.getRotation().getQuaternion();
-    for (double v :
-        new double[] {
-          pose.getX(),
-          pose.getY(),
-          pose.getZ(),
-          q.getW(),
-          q.getX(),
-          q.getY(),
-          q.getZ(),
-          p.timestamp(),
-          p.ambiguity(),
-          p.averageTagDistance()
-        }) if (!Double.isFinite(v)) return false;
-    if (p.timestamp() < 0
-        || p.averageTagDistance() < 0
-        || Math.abs(pose.getZ()) > maxZError
-        || pose.getX() < 0
-        || pose.getX() > aprilTagLayout.getFieldLength()
-        || pose.getY() < 0
-        || pose.getY() > aprilTagLayout.getFieldWidth()) return false;
-    if (p.type() == VisionIO.PoseObservationType.QUESTNAV) return allowInertial;
-    if (p.tagCount() < Math.max(1, minTagCountForOdometry)
-        || (p.tagCount() == 1 && p.ambiguity() > maxAmbiguity)) return false;
-    return allowed.isEmpty()
-        || minWhitelistedTagCountForOdometry <= 0
-        || p.tagIds().stream().filter(allowed::contains).count()
-            >= minWhitelistedTagCountForOdometry;
+  /** Returns whether an absolute observation is safe to apply to odometry. */
+  public static boolean isValid(PoseObservation observation, Pose2d referencePose) {
+    if (observation.type() == PoseObservationType.QUESTNAV || !isPoseInsideField(observation)) {
+      return false;
+    }
+    int[] tagIds = observation.tagIds();
+    for (int tagId : tagIds) {
+      if (aprilTagLayout.getTagPose(tagId).isEmpty()) {
+        return false;
+      }
+    }
+
+    boolean singleTagMegaTag2 =
+        observation.type() == PoseObservationType.MEGATAG_2 && observation.tagCount() == 1;
+    if (singleTagMegaTag2) {
+      return tagIds.length == 1
+          && observation.ambiguity() <= maxAmbiguity
+          && observation.averageTagDistance() <= maxSingleTagDistanceMeters
+          && observation
+                  .pose()
+                  .toPose2d()
+                  .getTranslation()
+                  .getDistance(referencePose.getTranslation())
+              <= maxSingleTagPoseDeltaMeters;
+    }
+
+    return observation.tagCount() >= minTagCountForOdometry
+        && tagIds.length >= minTagCountForOdometry;
+  }
+
+  /** Returns whether the pose is physically plausible and inside the field. */
+  public static boolean isPoseInsideField(PoseObservation observation) {
+    return Math.abs(observation.pose().getZ()) <= maxZError
+        && observation.pose().getX() >= 0.0
+        && observation.pose().getX() <= aprilTagLayout.getFieldLength()
+        && observation.pose().getY() >= 0.0
+        && observation.pose().getY() <= aprilTagLayout.getFieldWidth();
   }
 }

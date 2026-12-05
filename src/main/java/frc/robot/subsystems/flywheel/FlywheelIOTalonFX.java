@@ -178,10 +178,10 @@ public class FlywheelIOTalonFX implements FlywheelIO {
     inputs.motorVelocities = motorVelocities;
 
     inputs.motorVoltages = motorVoltages;
-    inputs.motorSupplyVoltages =
-        java.util.Arrays.stream(motors)
-            .mapToDouble(m -> m.getSupplyVoltage().refresh().getValueAsDouble())
-            .toArray();
+    // inputs.motorSupplyVoltages =
+    //     java.util.Arrays.stream(motors)
+    //         .mapToDouble(m -> m.getSupplyVoltage().refresh().getValueAsDouble())
+    //         .toArray();
     inputs.motorCurrents = motorCurrents;
   }
 

@@ -1,10 +1,3 @@
-// Copyright (c) 2021-2026 Littleton Robotics
-// http://github.com/Mechanical-Advantage
-//
-// Use of this source code is governed by a BSD
-// license that can be found in the LICENSE file
-// at the root directory of this project.
-
 package frc.robot.subsystems.vision;
 
 import edu.wpi.first.math.geometry.Pose3d;
@@ -114,6 +107,7 @@ public class VisionIOLimelight implements VisionIO {
   public void updateInputs(VisionIOInputs inputs) {
     long nowMicros = RobotController.getFPGATime();
     inputs.connected = ((nowMicros - heartbeatSubscriber.getLastChange()) / 1000) < 250;
+    inputs.absoluteConnected = inputs.connected;
 
     inputs.latestTargetObservation =
         new TargetObservation(
@@ -182,7 +176,10 @@ public class VisionIOLimelight implements VisionIO {
   }
 
   private static PoseObservation parseObservation(
-      double[] rawLLArray, long timestampMicros, PoseObservationType type, Set<Integer> tagIds) {
+      double[] rawLLArray,
+      long timestampMicros,
+      PoseObservationType type,
+      Set<Integer> visibleTagIds) {
     if (rawLLArray.length < 11) {
       return null;
     }
@@ -192,10 +189,12 @@ public class VisionIOLimelight implements VisionIO {
       return null;
     }
 
-    Set<Integer> observationIds = new HashSet<>();
-    for (int i = 11; i + 6 < rawLLArray.length; i += 7) {
-      observationIds.add((int) rawLLArray[i]);
-      tagIds.add((int) rawLLArray[i]);
+    int availableTagCount = Math.max(0, (rawLLArray.length - 11) / 7);
+    int[] observationTagIds = new int[availableTagCount];
+    for (int tagIndex = 0; tagIndex < availableTagCount; tagIndex++) {
+      int tagId = (int) rawLLArray[11 + tagIndex * 7];
+      observationTagIds[tagIndex] = tagId;
+      visibleTagIds.add(tagId);
     }
 
     double ambiguity =
@@ -207,7 +206,7 @@ public class VisionIOLimelight implements VisionIO {
         tagCount,
         rawLLArray[9],
         type,
-        observationIds);
+        observationTagIds);
   }
 
   private static int getTagCount(double[] rawLLArray) {
@@ -219,12 +218,13 @@ public class VisionIOLimelight implements VisionIO {
 
   private static double[] toLimelightRobotSpace(Transform3d robotToCamera) {
     Rotation3d rotation = robotToCamera.getRotation();
+    // Limelight's existing robot-space API uses positive pitch for an upward tilt.
     return new double[] {
       robotToCamera.getX(),
       -robotToCamera.getY(),
       robotToCamera.getZ(),
       Units.radiansToDegrees(-rotation.getX()),
-      Units.radiansToDegrees(rotation.getY()),
+      Units.radiansToDegrees(-rotation.getY()),
       Units.radiansToDegrees(-rotation.getZ())
     };
   }

@@ -1,10 +1,3 @@
-// Copyright (c) 2021-2026 Littleton Robotics
-// http://github.com/Mechanical-Advantage
-//
-// Use of this source code is governed by a BSD
-// license that can be found in the LICENSE file
-// at the root directory of this project.
-
 package frc.robot.subsystems.vision;
 
 import static frc.robot.constants.vision.VisionConstants.*;
@@ -37,6 +30,7 @@ public class VisionIOPhotonVision implements VisionIO {
   @Override
   public void updateInputs(VisionIOInputs inputs) {
     inputs.connected = camera.isConnected();
+    inputs.absoluteConnected = inputs.connected;
 
     // Read new camera observations
     Set<Short> tagIds = new HashSet<>();
@@ -57,6 +51,8 @@ public class VisionIOPhotonVision implements VisionIO {
       // Add pose observation
       if (result.multitagResult.isPresent()) { // Multitag result
         var multitagResult = result.multitagResult.get();
+        int[] observationTagIds =
+            multitagResult.fiducialIDsUsed.stream().mapToInt(Short::intValue).toArray();
 
         // Calculate robot pose
         Transform3d fieldToCamera = multitagResult.estimatedPose.best;
@@ -81,9 +77,7 @@ public class VisionIOPhotonVision implements VisionIO {
                 multitagResult.fiducialIDsUsed.size(), // Tag count
                 totalTagDistance / result.targets.size(), // Average tag distance
                 PoseObservationType.PHOTONVISION,
-                multitagResult.fiducialIDsUsed.stream()
-                    .map(Short::intValue)
-                    .collect(java.util.stream.Collectors.toSet()))); // Observation type
+                observationTagIds)); // Observation type and tag IDs
 
       } else if (!result.targets.isEmpty()) { // Single tag result
         var target = result.targets.get(0);
@@ -110,7 +104,8 @@ public class VisionIOPhotonVision implements VisionIO {
                   1, // Tag count
                   cameraToTarget.getTranslation().getNorm(), // Average tag distance
                   PoseObservationType.PHOTONVISION,
-                  java.util.Set.of(target.fiducialId))); // Observation type
+                  new int[] {target.fiducialId})); // Observation type and
+          // tag ID
         }
       }
     }

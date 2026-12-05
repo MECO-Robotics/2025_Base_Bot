@@ -18,18 +18,18 @@ import com.ctre.phoenix6.signals.FeedbackSensorSourceValue;
 import com.ctre.phoenix6.signals.InvertedValue;
 import com.ctre.phoenix6.signals.MotorAlignmentValue;
 import com.ctre.phoenix6.signals.NeutralModeValue;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.math.system.plant.LinearSystemId;
-import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotController;
+import edu.wpi.first.wpilibj.simulation.BatterySim;
 import edu.wpi.first.wpilibj.simulation.DCMotorSim;
+import edu.wpi.first.wpilibj.simulation.RoboRioSim;
 import frc.robot.constants.types.FlywheelConstants.FlywheelGains;
 import frc.robot.constants.types.FlywheelConstants.FlywheelHardwareConfig;
-import frc.robot.constants.types.FlywheelConstants.FlywheelSimulationConfig;
-import frc.robot.sim.SimulationPower;
 
 /** TalonFX-backed simulation implementation of {@link FlywheelIO}. */
-public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
+public class FlywheelIOSimTalonFX implements FlywheelIO {
   private final String name;
   private final FlywheelHardwareConfig config;
   private final DCMotorSim plant;
@@ -43,12 +43,11 @@ public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
   private final double[] motorVoltages;
   private final double[] motorCurrents;
   private double velocitySetpoint = 0.0;
+  private double commandedVoltage = 0.0;
+  private FlywheelGains gains = new FlywheelGains(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  private boolean velocityControlActive;
 
-  public FlywheelIOSimTalonFX(
-      String name,
-      FlywheelHardwareConfig config,
-      FlywheelSimulationConfig simulation,
-      DCMotor simMotorModel) {
+  public FlywheelIOSimTalonFX(String name, FlywheelHardwareConfig config, DCMotor simMotorModel) {
     this.name = name;
     this.config = config;
     int numMotors = config.canIds().length;
@@ -63,7 +62,7 @@ public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
     plant =
         new DCMotorSim(
             LinearSystemId.createDCMotorSystem(
-                simMotorModel, simulation.outputInertiaKgMetersSquared(), config.gearRatio()),
+                simMotorModel, config.momentOfInertiaKgMetersSquared(), config.gearRatio()),
             simMotorModel);
 
     CANBus canBus = new CANBus(config.canBus());
@@ -86,26 +85,9 @@ public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
                     .withSupplyCurrentLimit(config.currentLimit())
                     .withSupplyCurrentLimitEnable(true));
     motors[0].getConfigurator().apply(leaderConfig);
-    motors[0].getSimState().Orientation =
-        config.reversed()[0]
-            ? com.ctre.phoenix6.sim.ChassisReference.Clockwise_Positive
-            : com.ctre.phoenix6.sim.ChassisReference.CounterClockwise_Positive;
     motors[0].getSimState().setMotorType(com.ctre.phoenix6.sim.TalonFXSimState.MotorType.KrakenX60);
     for (int i = 1; i < numMotors; i++) {
       motors[i] = new TalonFX(config.canIds()[i], canBus);
-      motors[i]
-          .getConfigurator()
-          .apply(
-              new TalonFXConfiguration()
-                  .withMotorOutput(new MotorOutputConfigs().withNeutralMode(NeutralModeValue.Coast))
-                  .withCurrentLimits(
-                      new CurrentLimitsConfigs()
-                          .withSupplyCurrentLimit(config.currentLimit())
-                          .withSupplyCurrentLimitEnable(true)));
-      motors[i].getSimState().Orientation =
-          (config.reversed()[0] ^ config.reversed()[i])
-              ? com.ctre.phoenix6.sim.ChassisReference.Clockwise_Positive
-              : com.ctre.phoenix6.sim.ChassisReference.CounterClockwise_Positive;
       MotorAlignmentValue alignment =
           config.reversed()[i] ? MotorAlignmentValue.Opposed : MotorAlignmentValue.Aligned;
       motors[i].setControl(new Follower(motors[0].getDeviceID(), alignment));
@@ -122,17 +104,15 @@ public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
     double measuredVelocity = plant.getAngularVelocity().in(RotationsPerSecond);
     syncTalonSimState(measuredPosition, measuredVelocity, availableVoltage);
     double appliedVoltage =
-        DriverStation.isEnabled() ? motors[0].getSimState().getMotorVoltage() : 0;
-    plant.setInputVoltage(
-        Math.abs(appliedVoltage) < 1e-9
-            ? plant.getAngularVelocityRadPerSec()
-                * config.gearRatio()
-                / plant.getGearbox().KvRadPerSecPerVolt
-            : appliedVoltage);
+        velocityControlActive
+            ? calculateClosedLoopVoltage(measuredVelocity, availableVoltage)
+            : MathUtil.clamp(commandedVoltage, -availableVoltage, availableVoltage);
+    plant.setInputVoltage(appliedVoltage);
     plant.update(0.02);
 
-    SimulationPower.report(plant, plant.getCurrentDrawAmps());
-    double loadedBatteryVoltage = availableVoltage;
+    double loadedBatteryVoltage =
+        BatterySim.calculateDefaultBatteryLoadedVoltage(plant.getCurrentDrawAmps());
+    RoboRioSim.setVInVoltage(loadedBatteryVoltage);
 
     measuredPosition = plant.getAngularPositionRotations();
     measuredVelocity = plant.getAngularVelocity().in(RotationsPerSecond);
@@ -150,31 +130,44 @@ public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
       motorVelocities[i] = measuredVelocity;
       motorAccelerations[i] = measuredAcceleration;
       motorVoltages[i] = appliedVoltage;
-      motorCurrents[i] = plant.getCurrentDrawAmps() / config.canIds().length;
+      motorCurrents[i] = plant.getCurrentDrawAmps();
     }
 
     inputs.motorPositions = motorPositions;
     inputs.motorVelocities = motorVelocities;
     inputs.motorAccelerations = motorAccelerations;
     inputs.motorVoltages = motorVoltages;
-    inputs.motorSupplyVoltages = new double[motorVoltages.length];
-    java.util.Arrays.fill(inputs.motorSupplyVoltages, availableVoltage);
     inputs.motorCurrents = motorCurrents;
   }
 
   @Override
   public void setVelocity(double velocity) {
     velocitySetpoint = velocity;
+    velocityControlActive = true;
+    commandedVoltage = 0.0;
     motors[0].setControl(velocityRequest.withVelocity(velocity));
   }
 
   @Override
+  public void applySimulatedLoad(double energyJoules) {
+    double omega = plant.getAngularVelocityRadPerSec();
+    double remainingOmega =
+        frc.robot.simulation.FlywheelEnergy.afterShot(
+            omega, config.momentOfInertiaKgMetersSquared(), energyJoules);
+    plant.setState(plant.getAngularPositionRad(), remainingOmega);
+  }
+
+  @Override
   public void setVoltage(double voltage) {
+    velocitySetpoint = 0.0;
+    velocityControlActive = false;
+    commandedVoltage = voltage;
     motors[0].setControl(voltageRequest.withOutput(voltage));
   }
 
   @Override
   public void setGains(FlywheelGains gains) {
+    this.gains = gains;
     motors[0]
         .getConfigurator()
         .apply(
@@ -192,13 +185,27 @@ public class FlywheelIOSimTalonFX implements FlywheelIO, AutoCloseable {
   }
 
   @Override
-  public void close() {
-    for (var motor : motors) motor.close();
+  public String getName() {
+    return name;
   }
 
   @Override
-  public String getName() {
-    return name;
+  public double getCurrentLimitAmps() {
+    return config.currentLimit();
+  }
+
+  @Override
+  public int[] getDeviceIds() {
+    return config.canIds().clone();
+  }
+
+  private double calculateClosedLoopVoltage(double measuredVelocity, double availableVoltage) {
+    double sign = Math.signum(velocitySetpoint);
+    double output =
+        gains.kP() * (velocitySetpoint - measuredVelocity)
+            + gains.kS() * sign
+            + gains.kV() * velocitySetpoint;
+    return MathUtil.clamp(output, -availableVoltage, availableVoltage);
   }
 
   private void syncTalonSimState(

@@ -3,6 +3,7 @@ package frc.robot.subsystems.flywheel;
 import com.revrobotics.PersistMode;
 import com.revrobotics.REVLibError;
 import com.revrobotics.ResetMode;
+import com.revrobotics.spark.ClosedLoopSlot;
 import com.revrobotics.spark.SparkBase.ControlType;
 import com.revrobotics.spark.SparkLowLevel.MotorType;
 import com.revrobotics.spark.SparkMax;
@@ -15,6 +16,8 @@ import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
 import frc.robot.constants.types.FlywheelConstants.FlywheelGains;
 import frc.robot.constants.types.FlywheelConstants.FlywheelHardwareConfig;
+import frc.robot.systemcheck.MotorHealthData;
+import frc.robot.util.feedforwards.TunableSimpleMotorFeedforward;
 
 /** SparkMax-backed implementation of {@link FlywheelIO}. */
 public class FlywheelIOSparkMax implements FlywheelIO {
@@ -32,6 +35,10 @@ public class FlywheelIOSparkMax implements FlywheelIO {
   private final double[] motorCurrents;
 
   private final Alert[] motorAlerts;
+  private final double currentLimitAmps;
+  private final int[] deviceIds;
+
+  private TunableSimpleMotorFeedforward feedforward;
 
   private double velocitySetpoint = 0.0;
 
@@ -56,6 +63,8 @@ public class FlywheelIOSparkMax implements FlywheelIO {
     this.name = name;
 
     int numMotors = config.canIds().length;
+    currentLimitAmps = config.currentLimit();
+    deviceIds = config.canIds().clone();
 
     assert numMotors > 0 && (numMotors == config.reversed().length);
 
@@ -115,6 +124,40 @@ public class FlywheelIOSparkMax implements FlywheelIO {
               name + " Follower Motor " + i + " Disconnected! CAN ID: " + config.canIds()[i],
               AlertType.kError);
     }
+
+    feedforward = new TunableSimpleMotorFeedforward(0, 0, 0);
+  }
+
+  @Override
+  public void updateHealth(MotorHealthData health) {
+    double[] temperatures = new double[motors.length];
+    String[] faults = new String[motors.length];
+    for (int i = 0; i < motors.length; i++) {
+      temperatures[i] = motors[i].getMotorTemperature();
+      StringBuilder description = new StringBuilder();
+      if (motors[i].hasActiveFault()) {
+        description.append("Faults: ").append(motors[i].getFaults());
+      }
+      if (motors[i].hasActiveWarning()) {
+        if (!description.isEmpty()) {
+          description.append("; ");
+        }
+        description.append("Warnings: ").append(motors[i].getWarnings());
+      }
+      faults[i] = description.toString();
+    }
+    health.temperaturesCelsius = temperatures;
+    health.activeFaults = faults;
+  }
+
+  @Override
+  public double getCurrentLimitAmps() {
+    return currentLimitAmps;
+  }
+
+  @Override
+  public int[] getDeviceIds() {
+    return deviceIds.clone();
   }
 
   @Override
@@ -130,7 +173,7 @@ public class FlywheelIOSparkMax implements FlywheelIO {
       motorPositions[i] = motors[i].getEncoder().getPosition();
       motorVelocities[i] = motors[i].getEncoder().getVelocity();
 
-      motorVoltages[i] = motors[i].getAppliedOutput() * motors[i].getBusVoltage();
+      motorVoltages[i] = motors[i].getAppliedOutput() * 12;
       motorCurrents[i] = motors[i].getOutputCurrent();
 
       motorAlerts[i].set(!motorsConnected[i]);
@@ -142,8 +185,6 @@ public class FlywheelIOSparkMax implements FlywheelIO {
     inputs.motorVelocities = motorVelocities;
 
     inputs.motorVoltages = motorVoltages;
-    inputs.motorSupplyVoltages =
-        java.util.Arrays.stream(motors).mapToDouble(m -> m.getBusVoltage()).toArray();
     inputs.motorCurrents = motorCurrents;
   }
 
@@ -153,30 +194,30 @@ public class FlywheelIOSparkMax implements FlywheelIO {
 
     motors[0]
         .getClosedLoopController()
-        .setSetpoint(velocitySetpoint, ControlType.kMAXMotionVelocityControl);
+        .setSetpoint(
+            velocitySetpoint,
+            ControlType.kMAXMotionVelocityControl,
+            ClosedLoopSlot.kSlot0,
+            feedforward.calculateWithVelocities(motors[0].getEncoder().getVelocity(), velocity));
   }
 
   @Override
   public void setVoltage(double voltage) {
+    velocitySetpoint = 0.0;
     motors[0].setVoltage(voltage);
   }
 
   @Override
   public void setGains(FlywheelGains gains) {
     motors[0].configure(
-        leaderConfig
-            .voltageCompensation(12)
-            .apply(
-                new ClosedLoopConfig()
-                    .pid(gains.kP() / 12, gains.kI() / 12000, gains.kD() * 1000 / 12)
-                    .apply(
-                        new com.revrobotics.spark.config.FeedForwardConfig()
-                            .kS(gains.kS())
-                            .kV(gains.kV())
-                            .kA(gains.kA()))
-                    .apply(new MAXMotionConfig().maxAcceleration(gains.kMaxAccel()))),
+        leaderConfig.apply(
+            new ClosedLoopConfig()
+                .pid(gains.kP(), gains.kI(), gains.kD())
+                .apply(new MAXMotionConfig().maxAcceleration(gains.kMaxAccel()))),
         ResetMode.kNoResetSafeParameters,
         PersistMode.kNoPersistParameters);
+
+    feedforward.setGains(gains.kS(), gains.kV(), gains.kA());
 
     System.out.println(name + " gains set to " + gains);
   }
