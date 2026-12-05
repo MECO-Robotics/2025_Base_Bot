@@ -3,21 +3,17 @@ package frc.robot.subsystems.flywheel;
 import static frc.robot.util.PhoenixUtil.tryUntilOk;
 
 import com.ctre.phoenix6.BaseStatusSignal;
-import com.ctre.phoenix6.CANBus;
 import com.ctre.phoenix6.StatusSignal;
-import com.ctre.phoenix6.configs.CurrentLimitsConfigs;
 import com.ctre.phoenix6.configs.FeedbackConfigs;
-import com.ctre.phoenix6.configs.MotionMagicConfigs;
 import com.ctre.phoenix6.configs.MotorOutputConfigs;
 import com.ctre.phoenix6.configs.Slot0Configs;
 import com.ctre.phoenix6.configs.TalonFXConfiguration;
 import com.ctre.phoenix6.controls.Follower;
-import com.ctre.phoenix6.controls.MotionMagicVelocityVoltage;
+import com.ctre.phoenix6.controls.VelocityVoltage;
 import com.ctre.phoenix6.controls.VoltageOut;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.FeedbackSensorSourceValue;
 import com.ctre.phoenix6.signals.InvertedValue;
-import com.ctre.phoenix6.signals.MotorAlignmentValue;
 import com.ctre.phoenix6.signals.NeutralModeValue;
 import edu.wpi.first.units.measure.Angle;
 import edu.wpi.first.units.measure.AngularVelocity;
@@ -25,11 +21,10 @@ import edu.wpi.first.units.measure.Current;
 import edu.wpi.first.units.measure.Voltage;
 import edu.wpi.first.wpilibj.Alert;
 import edu.wpi.first.wpilibj.Alert.AlertType;
-import frc.robot.constants.types.FlywheelConstants.FlywheelGains;
-import frc.robot.constants.types.FlywheelConstants.FlywheelHardwareConfig;
+import frc.robot.subsystems.flywheel.FlywheelConstants.FlywheelGains;
+import frc.robot.subsystems.flywheel.FlywheelConstants.FlywheelHardwareConfig;
 import java.util.ArrayList;
 
-/** TalonFX-backed implementation of {@link FlywheelIO}. */
 public class FlywheelIOTalonFX implements FlywheelIO {
   private final String name;
 
@@ -37,7 +32,7 @@ public class FlywheelIOTalonFX implements FlywheelIO {
   private final TalonFXConfiguration leaderConfig;
 
   private final VoltageOut voltageRequest = new VoltageOut(0);
-  private final MotionMagicVelocityVoltage velocityRequest = new MotionMagicVelocityVoltage(0);
+  private final VelocityVoltage velocityRequest = new VelocityVoltage(0);
 
   private final StatusSignal<AngularVelocity> velocity;
   private final StatusSignal<Angle> position;
@@ -60,35 +55,25 @@ public class FlywheelIOTalonFX implements FlywheelIO {
 
   private double velocitySetpoint = 0.0;
 
-  private MotorAlignmentValue motorval;
-
-  /**
-   * Creates a TalonFX flywheel IO implementation.
-   *
-   * @param name subsystem/logging name
-   * @param config hardware mapping and mechanism constants
-   */
   public FlywheelIOTalonFX(String name, FlywheelHardwareConfig config) {
     this.name = name;
-    CANBus canBus = new CANBus(config.canBus());
-    int numMotors = config.canIds().length;
 
-    assert numMotors > 0 && (numMotors == config.reversed().length);
+    assert config.canIds().length > 0 && (config.canIds().length == config.reversed().length);
 
-    motors = new TalonFX[numMotors];
-    motorsConnected = new boolean[numMotors];
-    motorPositions = new double[numMotors];
-    motorVelocities = new double[numMotors];
-    motorVoltages = new double[numMotors];
-    motorCurrents = new double[numMotors];
-    motorAlerts = new Alert[numMotors];
+    motors = new TalonFX[config.canIds().length];
+    motorsConnected = new boolean[config.canIds().length];
+    motorPositions = new double[config.canIds().length];
+    motorVelocities = new double[config.canIds().length];
+    motorVoltages = new double[config.canIds().length];
+    motorCurrents = new double[config.canIds().length];
+    motorAlerts = new Alert[config.canIds().length];
 
-    motors[0] = new TalonFX(config.canIds()[0], canBus);
+    motors[0] = new TalonFX(config.canIds()[0], config.canBus());
     leaderConfig =
         new TalonFXConfiguration()
             .withMotorOutput(
                 new MotorOutputConfigs()
-                    .withNeutralMode(NeutralModeValue.Coast)
+                    .withNeutralMode(NeutralModeValue.Brake)
                     .withInverted(
                         config.reversed()[0]
                             ? InvertedValue.Clockwise_Positive
@@ -96,11 +81,7 @@ public class FlywheelIOTalonFX implements FlywheelIO {
             .withFeedback(
                 new FeedbackConfigs()
                     .withSensorToMechanismRatio(config.gearRatio())
-                    .withFeedbackSensorSource(FeedbackSensorSourceValue.RotorSensor))
-            .withCurrentLimits(
-                new CurrentLimitsConfigs()
-                    .withSupplyCurrentLimit(config.currentLimit())
-                    .withSupplyCurrentLimitEnable(true));
+                    .withFeedbackSensorSource(FeedbackSensorSourceValue.RotorSensor));
 
     tryUntilOk(5, () -> motors[0].getConfigurator().apply(leaderConfig));
 
@@ -110,7 +91,7 @@ public class FlywheelIOTalonFX implements FlywheelIO {
     positions.add(motors[0].getPosition());
     velocities.add(motors[0].getVelocity());
 
-    voltages.add(motors[0].getMotorVoltage());
+    voltages.add(motors[0].getSupplyVoltage());
     currents.add(motors[0].getStatorCurrent());
 
     motorAlerts[0] =
@@ -120,19 +101,8 @@ public class FlywheelIOTalonFX implements FlywheelIO {
             AlertType.kError);
 
     for (int i = 1; i < config.canIds().length; i++) {
-      motorval = config.reversed()[i] ? MotorAlignmentValue.Opposed : MotorAlignmentValue.Aligned;
-      motors[i] = new TalonFX(config.canIds()[i], canBus);
-      final int followerIndex = i;
-      tryUntilOk(
-          5,
-          () ->
-              motors[followerIndex]
-                  .getConfigurator()
-                  .apply(
-                      new CurrentLimitsConfigs()
-                          .withSupplyCurrentLimit(config.currentLimit())
-                          .withSupplyCurrentLimitEnable(true)));
-      motors[i].setControl(new Follower(motors[0].getDeviceID(), motorval));
+      motors[i] = new TalonFX(config.canIds()[i], config.canBus());
+      motors[i].setControl(new Follower(i, config.reversed()[i]));
 
       motorAlerts[i] =
           new Alert(
@@ -143,7 +113,7 @@ public class FlywheelIOTalonFX implements FlywheelIO {
       positions.add(motors[i].getPosition());
       velocities.add(motors[i].getVelocity());
 
-      voltages.add(motors[i].getMotorVoltage());
+      voltages.add(motors[i].getSupplyVoltage());
       currents.add(motors[i].getStatorCurrent());
     }
   }
@@ -169,7 +139,7 @@ public class FlywheelIOTalonFX implements FlywheelIO {
       motorVoltages[i] = voltages.get(i).getValueAsDouble();
       motorCurrents[i] = motors[i].getStatorCurrent().getValueAsDouble();
 
-      motorAlerts[i].set(!motorsConnected[i]);
+      motorAlerts[i].set(motorsConnected[i]);
     }
 
     inputs.motorsConnected = motorsConnected;
@@ -178,10 +148,6 @@ public class FlywheelIOTalonFX implements FlywheelIO {
     inputs.motorVelocities = motorVelocities;
 
     inputs.motorVoltages = motorVoltages;
-    // inputs.motorSupplyVoltages =
-    //     java.util.Arrays.stream(motors)
-    //         .mapToDouble(m -> m.getSupplyVoltage().refresh().getValueAsDouble())
-    //         .toArray();
     inputs.motorCurrents = motorCurrents;
   }
 
@@ -209,14 +175,10 @@ public class FlywheelIOTalonFX implements FlywheelIO {
                 .withKV(gains.kV())
                 .withKA(gains.kA())
                 .withKS(gains.kS()));
-    motors[0]
-        .getConfigurator()
-        .apply(new MotionMagicConfigs().withMotionMagicAcceleration(gains.kMaxAccel()));
 
     System.out.println(name + " gains set to " + gains);
   }
 
-  /** Returns this flywheel's loggable subsystem name. */
   @Override
   public String getName() {
     return name;

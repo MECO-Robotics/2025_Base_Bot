@@ -186,7 +186,5 @@ compile_commands.json
 # Version file
 src/main/java/frc/robot/BuildConstants.java
 
-# Python docs environment
-docs/.venv/
-docs/build/
-docs/source/_generated/
+/repos/releases/com/pathplanner/lib/PathplannerLib-cpp
+!/repos/releases/com/pathplanner/lib/PathplannerLib-java/**/*.jar

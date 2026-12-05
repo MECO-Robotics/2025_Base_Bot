@@ -1,6 +1,13 @@
+// Copyright (c) 2024 FRC 6328
+// http://github.com/Mechanical-Advantage
+//
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file at
+// the root directory of this project.
+
 package frc.robot.util.mechanical_advantage;
 
-import frc.robot.constants.Constants;
+import frc.robot.Constants;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -100,14 +107,9 @@ public class LoggedTunableNumber implements DoubleSupplier {
    */
   public static void ifChanged(
       int id, Consumer<double[]> action, LoggedTunableNumber... tunableNumbers) {
-    // Visit every value: short-circuiting leaves later values unseen and reapplies
-    // unchanged gains/targets on subsequent loops (including repeated CAN writes).
-    boolean changed = false;
-    for (LoggedTunableNumber number : tunableNumbers) {
-      changed |= number.hasChanged(id);
-    }
-    if (changed)
+    if (Arrays.stream(tunableNumbers).anyMatch(tunableNumber -> tunableNumber.hasChanged(id))) {
       action.accept(Arrays.stream(tunableNumbers).mapToDouble(LoggedTunableNumber::get).toArray());
+    }
   }
 
   /** Runs action if any of the tunableNumbers have changed */
